@@ -2,10 +2,12 @@
 
 namespace App\Http\Controllers\OAuth;
 
+use App\Models\Client;
 use App\Models\User as ModelsUser;
 use Illuminate\Contracts\Auth\StatefulGuard;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
@@ -79,6 +81,9 @@ class AuthorizationController
             return Inertia::render('OAuth/Unauthorized');
         }
 
+        $alreadyAuthorized = $request->get('prompt') !== 'consent'
+            && $this->hasGrantedScopes($user, $client, $scopes);
+
         $request->session()->put('authToken', $authToken = Str::random());
         $request->session()->put('authRequest', $authRequest);
 
@@ -91,7 +96,32 @@ class AuthorizationController
             'authToken' => $authToken,
             'redirectUri' => current((array)$authRequest->getRedirectUri()),
             'nonce' => $request->nonce,
+            'alreadyAuthorized' => $alreadyAuthorized,
         ]);
+    }
+
+    /**
+     * Determine if the given user has already granted the client access to the requested scopes.
+     *
+     * @param  \Laravel\Passport\Scope[]  $scopes
+     */
+    protected function hasGrantedScopes(ModelsUser $user, Client $client, array $scopes): bool
+    {
+        $activeTokens = $client->tokens()
+            ->where('user_id', $user->getAuthIdentifier())
+            ->where('revoked', false)
+            ->where(function ($query) {
+                $query->whereNull('expires_at')
+                    ->orWhere('expires_at', '>', Date::now());
+            });
+
+        if (empty($scopes)) {
+            return $activeTokens->exists();
+        }
+
+        return collect($scopes)->pluck('id')->diff(
+            $activeTokens->pluck('scopes')->flatten()
+        )->isEmpty();
     }
 
     protected function parseScopes(AuthorizationRequestInterface $authRequest): array
